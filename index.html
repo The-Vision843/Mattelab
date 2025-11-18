@@ -1,0 +1,107 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Screen OCR + Circle Answer (demo)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 16px; }
+    #video { display:none; }
+    #canvas, #overlay {
+      border: 1px solid #ddd;
+      max-width: 100%;
+      width: 800px;
+      height: 450px;
+      display:block;
+      margin-top:12px;
+    }
+    #controls { gap:8px; display:flex; align-items:center; }
+  </style>
+  <!-- CDN for Tesseract.js and mathjs -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@4.1.1/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mathjs@11.8.0/lib/browser/math.js"></script>
+</head>
+<body>
+  <h2>Screen OCR + Circle Answer — Demo</h2>
+  <div id="controls">
+    <button id="startBtn">Start</button>
+    <button id="stopBtn" disabled>Stop</button>
+    <label><input id="intervalInput" type="number" value="3000" /> ms between OCR</label>
+    <small>(Select screen/window when prompted)</small>
+  </div>
+
+  <video id="video" autoplay playsinline></video>
+  <canvas id="canvas" width="1280" height="720"></canvas>
+  <!-- overlay canvas for drawing circle -->
+  <canvas id="overlay" width="1280" height="720"></canvas>
+
+<script>
+(async ()=> {
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const intervalInput = document.getElementById('intervalInput');
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  const overlay = document.getElementById('overlay');
+  const ctx = canvas.getContext('2d');
+  const ctxOver = overlay.getContext('2d');
+
+  let stream = null;
+  let ocrTimer = null;
+  let worker = null;
+
+  startBtn.onclick = async () => {
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      video.srcObject = stream;
+      await video.play();
+      // size canvases to the captured video stream size
+      const settings = stream.getVideoTracks()[0].getSettings();
+      const w = settings.width || 1280;
+      const h = settings.height || 720;
+      canvas.width = overlay.width = w;
+      canvas.height = overlay.height = h;
+
+      // init Tesseract worker
+      worker = Tesseract.createWorker({ logger: m => console.log(m) });
+      await worker.load();
+      await worker.loadLanguage('eng');
+      await worker.initialize('eng');
+
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+      scheduleOCR();
+    } catch (err) {
+      console.error('start error', err);
+      alert('Screen share failed or permission denied.');
+    }
+  };
+
+  stopBtn.onclick = async () => {
+    if (ocrTimer) clearInterval(ocrTimer);
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+    }
+    if (worker) {
+      await worker.terminate();
+      worker = null;
+    }
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctxOver.clearRect(0,0,overlay.width,overlay.height);
+  };
+
+  function scheduleOCR() {
+    const ms = Math.max(500, parseInt(intervalInput.value) || 3000);
+    // run immediately then recurring
+    runOCRCycle();
+    ocrTimer = setInterval(runOCRCycle, ms);
+  }
+
+  async function runOCRCycle() {
+    if (!video || video.readyState < 2 || !worker) return;
+    // draw current frame
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    // small pre-processing: optional (grayscale) - Tesseract can accept canvas direct
